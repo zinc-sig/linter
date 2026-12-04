@@ -59,8 +59,16 @@ jobs:
         with:
           go-version-file: tools/sqlsyntax/go.mod
           cache-dependency-path: tools/sqlsyntax/go.sum
+      # The SQL Server check is a .NET program (mssql/) that the tests run
+      # through SQLSYNTAX_MSSQL_DLL; without it they fail under CI.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet publish mssql/TSqlSyntax.csproj -c Release -o "$RUNNER_TEMP/mssql"
       - run: go vet ./...
       - run: go test ./...
+        env:
+          SQLSYNTAX_MSSQL_DLL: ${{ runner.temp }}/mssql/TSqlSyntax.dll
 
   build:
     runs-on: ubuntu-latest

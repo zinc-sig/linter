@@ -51,7 +51,7 @@ printf 'GET /healthz/ready HTTP/1.1\r\nHost: linter\r\nConnection: close\r\n\r\n
 | javac (java) | the compiler of the `eclipse-temurin:21-jdk` build stage, in a jlink'ed minimal Java 21 runtime | `/opt/java/bin/java -jar /opt/javac-worker.jar --once --release <N> <files>` |
 | Clang-Tidy (c, cpp11, cpp14) | Debian 13 (trixie) repositories (LLVM 19) | `clang-tidy <files> -- -std=<pinned standard>` |
 | Go | 1.24.0 | `go vet <files>` |
-| sqlsyntax (mysql, postgresql) | built from [`tools/sqlsyntax`](tools/sqlsyntax), whose `go.mod` pins its parsers: [pg_query_go](https://github.com/pganalyze/pg_query_go) (the PostgreSQL 17 parser) and the [TiDB parser](https://github.com/pingcap/tidb/tree/master/pkg/parser) | `/usr/local/bin/sqlsyntax --dialect <dialect> <files>` |
+| sqlsyntax (mssql, mysql, postgresql) | built from [`tools/sqlsyntax`](tools/sqlsyntax), whose `go.mod` pins [pg_query_go](https://github.com/pganalyze/pg_query_go) (the PostgreSQL 17 parser) and the [TiDB parser](https://github.com/pingcap/tidb/tree/master/pkg/parser), and whose `mssql/TSqlSyntax.csproj` pins [ScriptDom](https://github.com/microsoft/SqlScriptDOM) 180.154.0, run on the .NET 10.0.15 runtime | `/usr/local/bin/sqlsyntax --dialect <dialect> <files>` |
 
 Each pin lives in the `tools:` section of
 [`languages/manifest.yaml`](languages/manifest.yaml) — a one-line diff to
@@ -75,6 +75,7 @@ Every value below is a field of the language's stanza in
 | cpp11 | `-std=gnu++11` | `with.std: gnu++11` (GNU dialect, matching the gnu17 precedent) |
 | cpp14 | `-std=gnu++14` | `with.std: gnu++14` (GNU dialect, matching the gnu17 precedent) |
 | go | Go 1.24 | the pinned Go toolchain's typechecker |
+| mssql | SQL Server 2022 syntax, `QUOTED_IDENTIFIER` on | `with.dialect: mssql` (ScriptDom's `TSql160Parser`) |
 | mysql | MySQL 8 syntax | `with.dialect: mysql` (the TiDB parser) |
 | postgresql | PostgreSQL 17 syntax | `with.dialect: postgresql` (PostgreSQL's own parser) |
 
@@ -95,15 +96,34 @@ MySQL has no such library; the TiDB parser stands in for it, and a
 statement is left unchecked where that parser is known to differ from
 the server: stored programs and what follows one written without a
 `DELIMITER` command, a few statement kinds, `SELECT ... INTO @variable`
-and `JSON_TABLE`. `tools/sqlsyntax/testdata` holds statements with each
-server's recorded verdict; the checker must agree with them.
+and `JSON_TABLE`.
+
+SQL Server is parsed by ScriptDom, the T-SQL parser of Microsoft's SQL
+tools, as SQL Server 2022 with `QUOTED_IDENTIFIER` on. The file is read
+the way `sqlcmd -I` sends it to the server: a `GO` line ends a batch, a
+count after `GO` is ignored, and the first error of each batch is
+reported. A file is left unchecked as a whole when sqlcmd would change
+its text first: it holds a scripting variable reference `$(`, a line opens
+with a sqlcmd command (a `:` command, `!!`, `ed`, `reset`, `quit` or
+`exit`), or a `GO` line holds more than a count and a `--` comment.
+ScriptDom accepts a few statements the server rejects; `mssqlMisses` in
+`tools/sqlsyntax/mssql_test.go` lists the recorded ones. The check is a
+.NET program, `tools/sqlsyntax/mssql`, that sqlsyntax runs once per lint;
+it starts in about 0.2 seconds.
+
+`tools/sqlsyntax/testdata` holds statements with each server's recorded
+verdict; the checker must agree with them.
 
 ## Key paths
 
 - `/usr/local/bin/cobe-lint` — the unified CLI (the only path core hardcodes)
 - `/usr/local/bin/ruff` — the shared ruff binary behind the python languages
-- `/usr/local/bin/sqlsyntax` — the SQL syntax checker behind the mysql and
-  postgresql languages (source in `tools/sqlsyntax`, a Go module of its own)
+- `/usr/local/bin/sqlsyntax` — the SQL syntax checker behind the mssql,
+  mysql and postgresql languages (source in `tools/sqlsyntax`, a Go module
+  of its own)
+- `/opt/sqlsyntax/mssql`: the T-SQL check sqlsyntax runs for mssql
+  (source in `tools/sqlsyntax/mssql`)
+- `/opt/dotnet`: the .NET runtime the T-SQL check runs on
 - `/opt/java` — jlink'ed minimal Java runtime holding javac and the API
   signatures of every `--release` version
 - `/opt/javac-worker.jar`, `/opt/javac-warmup/Warmup.java` — the javac
@@ -160,6 +180,10 @@ re-published.
 ```bash
 go vet ./... && go test ./...     # unit tests (parsers, CLI, manifest, serve, dial-stdio, worker supervisor)
 (cd tools/sqlsyntax && go vet ./... && go test ./...)   # the SQL syntax checker, a module of its own (needs a C compiler)
+# The SQL Server tests run against a published TSqlSyntax.dll (needs the .NET 10 SDK);
+# without SQLSYNTAX_MSSQL_DLL they are skipped, and under CI they fail.
+(cd tools/sqlsyntax && dotnet publish mssql/TSqlSyntax.csproj -c Release -o /tmp/tsqlsyntax \
+  && SQLSYNTAX_MSSQL_DLL=/tmp/tsqlsyntax/TSqlSyntax.dll go test ./...)
 docker build -t cobe-linter:dev .
 go test -tags conformance ./...   # image conformance (IMAGE=<tag> to override)
 # Java throughput through dial-stdio against a core-shaped container

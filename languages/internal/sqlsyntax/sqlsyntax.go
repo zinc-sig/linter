@@ -1,9 +1,11 @@
 // Package sqlsyntax is the runner and JSON parser behind the SQL
 // languages. The sqlsyntax command (tools/sqlsyntax) reports syntax
 // errors for one SQL dialect per run: it parses PostgreSQL with that
-// server's own parser and MySQL with the TiDB parser. Its parser releases
-// are pinned in tools/sqlsyntax/go.mod. No database is consulted, so an
-// unknown table or column is not a finding.
+// server's own parser, MySQL with the TiDB parser, and SQL Server with
+// Microsoft's ScriptDom, which runs on .NET as tools/sqlsyntax/mssql. Its
+// parser releases are pinned in tools/sqlsyntax/go.mod and, for
+// ScriptDom, in tools/sqlsyntax/mssql/TSqlSyntax.csproj. No database is
+// consulted, so an unknown table or column is not a finding.
 package sqlsyntax
 
 import (
@@ -25,7 +27,7 @@ const BinPath = "/usr/local/bin/sqlsyntax"
 const Rule = "syntax-error"
 
 // Dialects are the --dialect values the command accepts.
-var Dialects = []string{"mysql", "postgresql"}
+var Dialects = []string{"mssql", "mysql", "postgresql"}
 
 // output is the document the command prints.
 type output struct {

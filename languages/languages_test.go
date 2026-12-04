@@ -22,7 +22,7 @@ func TestRegistry(t *testing.T) {
 			t.Errorf("%s: Command %v does not include the input file", l.Language(), argv)
 		}
 	}
-	want := []string{"c", "cpp11", "cpp14", "go", "java", "mysql", "postgresql", "python312", "python313"}
+	want := []string{"c", "cpp11", "cpp14", "go", "java", "mssql", "mysql", "postgresql", "python312", "python313"}
 	if !slices.Equal(keys, want) {
 		t.Errorf("registry keys = %v, want %v (sorted)", keys, want)
 	}
@@ -38,6 +38,7 @@ func TestNativeCommands(t *testing.T) {
 		"cpp14":      {"clang-tidy", "input-file", "--", "-std=gnu++14"},
 		"go":         {"go", "vet", "input-file"},
 		"java":       {"/opt/java/bin/java", "-XX:+UseSerialGC", "-XX:-UsePerfData", "-jar", "/opt/javac-worker.jar", "--once", "--release", "11", "input-file"},
+		"mssql":      {"/usr/local/bin/sqlsyntax", "--dialect", "mssql", "input-file"},
 		"mysql":      {"/usr/local/bin/sqlsyntax", "--dialect", "mysql", "input-file"},
 		"postgresql": {"/usr/local/bin/sqlsyntax", "--dialect", "postgresql", "input-file"},
 		"python312":  {"/usr/local/bin/ruff", "check", "--no-cache", "--output-format=json", "--target-version", "py312", "input-file"},
@@ -58,7 +59,7 @@ func TestNativeCommands(t *testing.T) {
 func TestNames(t *testing.T) {
 	want := map[string]string{
 		"c": "C", "cpp11": "C++11", "cpp14": "C++14", "go": "Go",
-		"java": "Java", "mysql": "MySQL", "postgresql": "PostgreSQL",
+		"java": "Java", "mssql": "SQL Server", "mysql": "MySQL", "postgresql": "PostgreSQL",
 		"python312": "Python 3.12", "python313": "Python 3.13",
 	}
 	for _, l := range All() {
@@ -72,7 +73,7 @@ func TestTool(t *testing.T) {
 	want := map[string]string{
 		"c": ToolClangTidy, "cpp11": ToolClangTidy, "cpp14": ToolClangTidy,
 		"go": ToolGoVet, "java": ToolJavac,
-		"mysql": ToolSQLSyntax, "postgresql": ToolSQLSyntax,
+		"mssql": ToolSQLSyntax, "mysql": ToolSQLSyntax, "postgresql": ToolSQLSyntax,
 		"python312": ToolRuff, "python313": ToolRuff,
 	}
 	for _, l := range All() {
@@ -91,12 +92,13 @@ func TestManifestVersion(t *testing.T) {
 	}
 }
 
-// The Dockerfile installs these two toolchains from the manifest's pins
-// (clang-tidy comes from Debian, javac from the JDK stage and sqlsyntax
-// from tools/sqlsyntax, so none of them has one).
+// The Dockerfile installs these toolchains from the manifest's pins: ruff,
+// Go, and the .NET runtime the SQL Server check runs on. clang-tidy comes
+// from Debian, javac from the JDK stage and sqlsyntax from tools/sqlsyntax,
+// so none of them has one.
 func TestToolVersions(t *testing.T) {
 	pins := ToolVersions()
-	for _, tool := range []string{"ruff", "go"} {
+	for _, tool := range []string{"ruff", "go", "dotnet"} {
 		if pins[tool] == "" {
 			t.Errorf("ToolVersions missing %q: %v", tool, pins)
 		}

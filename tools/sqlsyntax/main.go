@@ -12,8 +12,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"runtime/debug"
+	"slices"
 	"strings"
 )
 
@@ -29,6 +31,31 @@ type problem struct {
 var checkers = map[string]func(sql string) []problem{
 	"mysql":      checkMySQL,
 	"postgresql": checkPostgreSQL,
+}
+
+// externalCheckers maps a dialect name to the function that runs a
+// checker process over every file of a run at once, given the paths and
+// the contents of the files. Its error means the check could not run.
+var externalCheckers = map[string]func(paths, texts []string) ([][]problem, error){
+	"mssql": func(paths, texts []string) ([][]problem, error) {
+		results, err := checkMSSQL(paths, texts)
+		if err != nil {
+			return nil, err
+		}
+		problems := make([][]problem, len(results))
+		for i, r := range results {
+			problems[i] = r.problems
+		}
+		return problems, nil
+	},
+}
+
+// dialectNames lists every dialect name, sorted, for usage messages.
+func dialectNames() string {
+	names := slices.Collect(maps.Keys(checkers))
+	names = slices.AppendSeq(names, maps.Keys(externalCheckers))
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 type diagnostic struct {
@@ -51,7 +78,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("sqlsyntax", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dialect := flags.String("dialect", "", "SQL dialect: mysql or postgresql")
+	dialect := flags.String("dialect", "", "SQL dialect: one of "+dialectNames())
 	version := flags.Bool("version", false, "print the parser versions and exit")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -60,9 +87,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "sqlsyntax "+parserVersions())
 		return 0
 	}
-	check, ok := checkers[*dialect]
-	if !ok {
-		fmt.Fprintf(stderr, "sqlsyntax: --dialect must be mysql or postgresql, got %q\n", *dialect)
+	check, inProcess := checkers[*dialect]
+	external, ok := externalCheckers[*dialect]
+	if !inProcess && !ok {
+		fmt.Fprintf(stderr, "sqlsyntax: --dialect must be one of %s, got %q\n", dialectNames(), *dialect)
 		return 2
 	}
 	if flags.NArg() == 0 {
@@ -70,16 +98,33 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	doc := document{Diagnostics: []diagnostic{}}
-	for _, path := range flags.Args() {
+	paths := flags.Args()
+	texts := make([]string, len(paths))
+	for i, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "sqlsyntax: %v\n", err)
 			return 2
 		}
-		sql := string(raw)
-		index := newLineIndex(sql)
-		for _, p := range check(sql) {
+		texts[i] = string(raw)
+	}
+	var found [][]problem
+	if inProcess {
+		for _, sql := range texts {
+			found = append(found, check(sql))
+		}
+	} else {
+		var err error
+		if found, err = external(paths, texts); err != nil {
+			fmt.Fprintf(stderr, "sqlsyntax: %v\n", err)
+			return 2
+		}
+	}
+
+	doc := document{Diagnostics: []diagnostic{}}
+	for i, path := range paths {
+		index := newLineIndex(texts[i])
+		for _, p := range found[i] {
 			d := diagnostic{File: path, Message: p.message}
 			d.Line, d.Column = index.position(p.start)
 			// A range that runs past its first line marks that line only.
@@ -112,6 +157,9 @@ func parserVersions() string {
 		case "github.com/pingcap/tidb/pkg/parser":
 			parts = append(parts, "tidb-parser@"+dep.Version)
 		}
+	}
+	if v := mssqlVersion(); v != "" {
+		parts = append(parts, v)
 	}
 	if len(parts) == 0 {
 		return "unknown"

@@ -65,9 +65,16 @@ languages:
 
   # The SQL languages are named after the database server whose dialect
   # they check. sqlsyntax reports syntax errors only: it parses PostgreSQL
-  # with that server's own parser and MySQL with the TiDB parser, and
-  # leaves a MySQL statement alone where that parser is known to differ
-  # from the server (stored programs among them).
+  # with that server's own parser, MySQL with the TiDB parser and SQL
+  # Server with Microsoft's ScriptDom. It leaves a MySQL statement alone
+  # where the TiDB parser is known to differ from the server (stored
+  # programs among them), and a SQL Server file alone where sqlcmd would
+  # change its text before the server sees it.
+  mssql:
+    name: SQL Server
+    tool: sqlsyntax
+    with:
+      dialect: mssql
   mysql:
     name: MySQL
     tool: sqlsyntax
@@ -99,7 +106,7 @@ languages:
 # Debian 13's repositories determine its release (currently LLVM 19),
 # javac none: it is the compiler of the image's eclipse-temurin:21-jdk
 # stage, and sqlsyntax none: it is built from tools/sqlsyntax, whose
-# go.mod pins its parsers.
+# go.mod and mssql/TSqlSyntax.csproj pin its parsers.
 tools:
   # One native ruff binary behind every python<NN> language, installed by
   # a pinned uv.
@@ -107,3 +114,6 @@ tools:
   # Pins both the vet binary and the Go language version its typechecker
   # assumes for bare files.
   go: "1.24.0"
+  # The .NET runtime the SQL Server check (tools/sqlsyntax/mssql) runs on.
+  # It must be a 10.0 release, the version the check is built for.
+  dotnet: "10.0.15"

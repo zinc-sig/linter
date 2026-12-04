@@ -20,6 +20,7 @@ import (
 var vars = []struct{ tool, shellVar string }{
 	{"ruff", "RUFF_VERSION"},
 	{"go", "GO_VERSION"},
+	{"dotnet", "DOTNET_VERSION"},
 }
 
 func main() {
