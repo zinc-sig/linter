@@ -747,6 +747,10 @@ GO
 SET QUOTED_IDENTIFIER ON
 GO
 create table "quoted table" ("quoted column" int);
+-- case: quoted-identifier-database-default
+ALTER DATABASE CURRENT SET QUOTED_IDENTIFIER OFF
+GO
+create table "quoted after alter" ("quoted column" int);
 -- case: sqlcmd-setvar
 :setvar course_code COMP1002
 select * from course where code = '$(course_code)';

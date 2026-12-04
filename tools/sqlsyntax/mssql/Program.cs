@@ -134,7 +134,8 @@ static class Program
     // QUOTED_IDENTIFIER value it starts with. The server applies a
     // SET QUOTED_IDENTIFIER when it parses the batch, wherever the
     // statement sits and whether or not it runs or the batch has a syntax
-    // error, and keeps the value for the batches after it; ScriptDom
+    // error, and keeps the value for the batches after it (ALTER DATABASE
+    // ... SET QUOTED_IDENTIFIER changes only the database default); ScriptDom
     // follows the statement within a batch but starts each batch on. The
     // last such statement of a batch therefore sets the value of the next.
     // It returns the reason the whole text is left unchecked where the
@@ -170,6 +171,7 @@ static class Program
                     module = true;
                     break;
                 case TSqlTokenType.Set:
+                    if (AlterDatabase(tokens, i)) break;
                     bool? set = SetOptions(tokens, i, out bool quotedIdentifier, out bool ansiDefaults);
                     if (set == null || set.Value == current) break;
                     if (ansiDefaults) return "SET ANSI_DEFAULTS that changes QUOTED_IDENTIFIER";
@@ -205,6 +207,28 @@ static class Program
         if (j < tokens.Count && tokens[j].TokenType == TSqlTokenType.On) return true;
         if (j < tokens.Count && tokens[j].TokenType == TSqlTokenType.Off) return false;
         return null;
+    }
+
+    // AlterDatabase reports whether the SET token at tokens[i] follows
+    // ALTER DATABASE and a name, which sets the database's default and
+    // leaves the session as it is.
+    static bool AlterDatabase(IList<TSqlParserToken> tokens, int i)
+    {
+        int name = Previous(tokens, i);
+        int database = name < 0 ? -1 : Previous(tokens, name);
+        return database >= 0 && tokens[database].TokenType == TSqlTokenType.Database;
+    }
+
+    // Previous returns the index of the last token before tokens[i] that
+    // is not white space or a comment, or -1 when there is none.
+    static int Previous(IList<TSqlParserToken> tokens, int i)
+    {
+        for (i--; i >= 0; i--)
+        {
+            var type = tokens[i].TokenType;
+            if (type != TSqlTokenType.WhiteSpace && type != TSqlTokenType.SingleLineComment && type != TSqlTokenType.MultilineComment) break;
+        }
+        return i;
     }
 
     // Next returns the index of the first token after tokens[i] that is

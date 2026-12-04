@@ -68,8 +68,9 @@ var mssqlUnchecked = map[string]bool{
 }
 
 // mssqlMisses are the rejected fixtures the check reports no error for:
-// ScriptDom parses the first eight without an error, and the check leaves
-// the last two unchecked.
+// ScriptDom parses the first eight without an error, it reads the ninth
+// as one money literal once the check rewrites $.5e2 as $5.e2, and the
+// check leaves the last two unchecked.
 var mssqlMisses = map[string]bool{
 	"create-table-as-select":  true,
 	"cte-without-semicolon":   true,
@@ -79,6 +80,7 @@ var mssqlMisses = map[string]bool{
 	"top-ties-without-order":  true,
 	"throw-without-semicolon": true,
 	"quoted-default":          true,
+	"money-exponent":          true,
 	"go-count-junk":           true,
 	"go-semicolon":            true,
 }

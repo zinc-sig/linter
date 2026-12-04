@@ -225,6 +225,8 @@ create table "quoted table" ("quoted column" int);
 -- case: money-point-after-newline
 select $
 .5 as a;
+-- case: money-exponent
+select $.5e2 as c;
 -- case: go-count-junk
 select 1 as x
 GO twice
