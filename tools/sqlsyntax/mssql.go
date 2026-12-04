@@ -16,10 +16,14 @@ import (
 // check is a process of its own, run once for all the files of a run.
 //
 // TSqlSyntax reads each file as sqlcmd sends it to the server: GO lines
-// cut batches and a GO count is ignored. It leaves a whole file unchecked
-// when sqlcmd would change the text before the server sees it: a
-// scripting variable reference "$(", a line that opens with a sqlcmd
-// command, or a GO line holding more than a count and a comment.
+// cut batches and a GO count is ignored. Each batch is parsed with the
+// QUOTED_IDENTIFIER value the batches before it leave, as the server
+// keeps it for the session. It leaves a whole file unchecked when sqlcmd
+// would change the text before the server sees it: a scripting variable
+// reference "$(", a line that opens with a sqlcmd command, or a GO line
+// holding more than a count and a comment. It also leaves one unchecked
+// where ScriptDom reads QUOTED_IDENTIFIER differently from the server
+// within a batch.
 
 // mssqlCommand is the argv that runs TSqlSyntax; the file paths follow.
 // The paths are the ones the Dockerfile installs.

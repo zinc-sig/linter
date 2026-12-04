@@ -212,6 +212,19 @@ GO
 create view v_split as
 GO
 select 1 as x;
+-- case: quoted-identifier-back-on-string
+SET QUOTED_IDENTIFIER OFF
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+RAISERROR("Grade out of range", 16, 1);
+-- case: quoted-identifier-off-create-table
+SET QUOTED_IDENTIFIER OFF
+GO
+create table "quoted table" ("quoted column" int);
+-- case: money-point-after-newline
+select $
+.5 as a;
 -- case: go-count-junk
 select 1 as x
 GO twice

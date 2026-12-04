@@ -75,7 +75,7 @@ Every value below is a field of the language's stanza in
 | cpp11 | `-std=gnu++11` | `with.std: gnu++11` (GNU dialect, matching the gnu17 precedent) |
 | cpp14 | `-std=gnu++14` | `with.std: gnu++14` (GNU dialect, matching the gnu17 precedent) |
 | go | Go 1.24 | the pinned Go toolchain's typechecker |
-| mssql | SQL Server 2022 syntax, `QUOTED_IDENTIFIER` on | `with.dialect: mssql` (ScriptDom's `TSql160Parser`) |
+| mssql | SQL Server 2022 syntax, `QUOTED_IDENTIFIER` on at the start | `with.dialect: mssql` (ScriptDom's `TSql160Parser`) |
 | mysql | MySQL 8 syntax | `with.dialect: mysql` (the TiDB parser) |
 | postgresql | PostgreSQL 17 syntax | `with.dialect: postgresql` (PostgreSQL's own parser) |
 
@@ -99,13 +99,20 @@ the server: stored programs and what follows one written without a
 and `JSON_TABLE`.
 
 SQL Server is parsed by ScriptDom, the T-SQL parser of Microsoft's SQL
-tools, as SQL Server 2022 with `QUOTED_IDENTIFIER` on. The file is read
-the way `sqlcmd -I` sends it to the server: a `GO` line ends a batch, a
-count after `GO` is ignored, and the first error of each batch is
-reported. A file is left unchecked as a whole when sqlcmd would change
-its text first: it holds a scripting variable reference `$(`, a line opens
-with a sqlcmd command (a `:` command, `!!`, `ed`, `reset`, `quit` or
-`exit`), or a `GO` line holds more than a count and a `--` comment.
+tools, as SQL Server 2022. The file is read the way `sqlcmd -I` sends it
+to the server: a `GO` line ends a batch, a count after `GO` is ignored,
+and the first error of each batch is reported. `QUOTED_IDENTIFIER` is on
+at the start, and a `SET QUOTED_IDENTIFIER` carries into the batches
+after it, as the server keeps it for the session. A money literal with no
+digit before its point, such as `$.99`, is read as the server reads it.
+A file is left unchecked as a whole when sqlcmd would change its text
+first: it holds a scripting variable reference `$(`, a line opens with a
+sqlcmd command (a `:` command, `!!`, `ed`, `reset`, `quit` or `exit`), or
+a `GO` line holds more than a count and a `--` comment. It is also left
+unchecked where ScriptDom reads `QUOTED_IDENTIFIER` differently from the
+server inside a batch: a `SET ANSI_DEFAULTS` or a
+`SET QUOTED_IDENTIFIER` that changes the value, the second only in a
+batch that names a procedure, function or trigger.
 ScriptDom accepts a few statements the server rejects; `mssqlMisses` in
 `tools/sqlsyntax/mssql_test.go` lists the recorded ones. The check is a
 .NET program, `tools/sqlsyntax/mssql`, that sqlsyntax runs once per lint;

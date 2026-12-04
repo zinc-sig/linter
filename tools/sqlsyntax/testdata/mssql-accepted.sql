@@ -164,6 +164,11 @@ create table "quoted table" ("first col" int, "second col" nvarchar(10));
 select * from student where name = "Ada";
 -- case: literals
 select N'unicode', 'it''s', 0x1F, $12.50, 1e3, .5, -7, null, {d '2026-01-01'}, {ts '2026-01-01 10:00:00'};
+-- case: money-without-leading-digit
+declare @price money = $.99;
+select @price as price, -$.5 as a, €.5 as b, £.5 as c, $ .5 as d, $.5 + $1 as e;
+-- case: money-without-leading-digit-insert
+insert into enrollment (student_id, course_id, grade) values (1, 1, $.75);
 -- case: collate
 select name from student order by name collate Latin1_General_CS_AS;
 -- case: table-hints
@@ -703,6 +708,45 @@ select 2 as y
 select 'line one
 GO
 line two' as s;
+-- case: quoted-identifier-off-raiserror
+SET QUOTED_IDENTIFIER OFF
+GO
+CREATE PROCEDURE dbo.check_grade @g int
+AS
+BEGIN
+    IF @g < 0 OR @g > 100
+        RAISERROR("Grade %d is out of range", 16, 1, @g)
+END
+GO
+-- case: quoted-identifier-off-throw
+SET QUOTED_IDENTIFIER OFF;
+GO
+BEGIN TRY
+    select 1 / 0 as x;
+END TRY
+BEGIN CATCH
+    THROW 50001, "division failed", 1;
+END CATCH
+GO
+-- case: quoted-identifier-off-waitfor-xml
+SET QUOTED_IDENTIFIER OFF
+GO
+WAITFOR DELAY "00:00:01";
+select name from student for xml path("row");
+-- case: quoted-identifier-off-long-string
+SET ANSI_NULLS, QUOTED_IDENTIFIER OFF
+GO
+insert into student (name) values ("The grade is out of range for this course; ask the course coordinator to check the enrolment record and enter it again xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
+-- case: quoted-identifier-off-in-a-branch
+IF 1 = 0 SET QUOTED_IDENTIFIER OFF;
+GO
+RAISERROR("not raised", 0, 1);
+-- case: quoted-identifier-back-on
+SET QUOTED_IDENTIFIER OFF
+GO
+SET QUOTED_IDENTIFIER ON
+GO
+create table "quoted table" ("quoted column" int);
 -- case: sqlcmd-setvar
 :setvar course_code COMP1002
 select * from course where code = '$(course_code)';

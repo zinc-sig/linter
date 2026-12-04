@@ -186,6 +186,66 @@ func TestMSSQLGoInsideAStringOrComment(t *testing.T) {
 	})
 }
 
+// The server keeps a SET QUOTED_IDENTIFIER for the batches after it,
+// even one in a batch with a syntax error, while ScriptDom starts each
+// batch with it on.
+func TestMSSQLCarriesQuotedIdentifierAcrossBatches(t *testing.T) {
+	requireMSSQL(t)
+	sql := "SET QUOTED_IDENTIFIER OFF;\n" +
+		"select id form student;\n" +
+		"GO\n" +
+		"RAISERROR(\"m\", 16, 1);\n" +
+		"GO\n" +
+		"SET QUOTED_IDENTIFIER ON\n" +
+		"GO\n" +
+		"RAISERROR(\"m\", 16, 1);\n"
+	expectSpans(t, diagnose(t, "mssql", sql), []span{
+		{2, 16, 2, 22, "Incorrect syntax near 'student'."},
+		{8, 11, 8, 13, `Incorrect syntax near '"m"'.`},
+	})
+}
+
+// The check leaves a file alone where ScriptDom would read
+// QUOTED_IDENTIFIER differently from the server within a batch. The
+// server accepts both texts.
+func TestMSSQLLeavesQuotedIdentifierItCannotFollow(t *testing.T) {
+	requireMSSQL(t)
+	for name, sql := range map[string]string{
+		"ANSI_DEFAULTS":  "SET ANSI_DEFAULTS OFF;\nRAISERROR(\"m\", 0, 1);\n",
+		"procedure body": "SET QUOTED_IDENTIFIER OFF\nGO\nCREATE PROCEDURE p_on AS SET QUOTED_IDENTIFIER ON;\nGO\nRAISERROR(\"m\", 0, 1);\n",
+	} {
+		path := filepath.Join(t.TempDir(), "answer.sql")
+		if err := os.WriteFile(path, []byte(sql), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		results, err := checkMSSQL([]string{path}, []string{sql})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if results[0].unchecked == "" {
+			t.Errorf("%s: checked, with problems %+v", name, results[0].problems)
+		}
+	}
+}
+
+// The server reads a money literal with no digit before its point, which
+// ScriptDom rejects. An error on such a literal quotes it as written, and
+// a currency symbol inside a string or a name is left as it is.
+func TestMSSQLMoneyWithoutALeadingDigit(t *testing.T) {
+	requireMSSQL(t)
+	for _, sql := range []string{
+		"declare @price money = $.99;\nselect @price;\n",
+		"select 'pay $.99' as a, [x$.5] as b;\n",
+	} {
+		if got := diagnose(t, "mssql", sql); len(got) != 0 {
+			t.Errorf("%q: reported %+v", sql, got)
+		}
+	}
+	expectSpans(t, diagnose(t, "mssql", "select $.5 $.75;\n"), []span{
+		{1, 8, 1, 10, "Incorrect syntax near '$.5'."},
+	})
+}
+
 func TestMSSQLEmptyCommentOnlyAndMarkedFilesAreClean(t *testing.T) {
 	requireMSSQL(t)
 	for _, sql := range []string{"", "\n\n", "-- nothing here\n", "/* nor here */", "\ufeffselect 1;\n"} {

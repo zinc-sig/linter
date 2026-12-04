@@ -1,7 +1,9 @@
 // Command TSqlSyntax finds the syntax errors in T-SQL files with
 // Microsoft's ScriptDom parser, as SQL Server 2022 parses them
-// (TSql160Parser) with QUOTED_IDENTIFIER on. sqlsyntax runs it for the
-// mssql dialect and turns its output into diagnostics.
+// (TSql160Parser). A file starts with QUOTED_IDENTIFIER on, and each
+// batch is parsed with the value the batches before it leave, since the
+// server keeps it for the session. sqlsyntax runs it for the mssql
+// dialect and turns its output into diagnostics.
 //
 // It prints one JSON document on stdout, with one entry per file in
 // argument order:
@@ -40,7 +42,8 @@ static class Program
             Console.Error.WriteLine("TSqlSyntax: no input files");
             return 2;
         }
-        var parser = new TSql160Parser(true, SqlEngineType.Standalone);
+        var on = new TSql160Parser(true, SqlEngineType.Standalone);
+        var off = new TSql160Parser(false, SqlEngineType.Standalone);
         using var stdout = Console.OpenStandardOutput();
         using var json = new Utf8JsonWriter(stdout);
         json.WriteStartObject();
@@ -61,7 +64,9 @@ static class Program
             if (sql.Length > 0 && sql[0] == '﻿') sql = " " + sql.Substring(1);
 
             json.WriteStartObject();
-            string? reason = Prepare(parser, sql, out string text);
+            string? reason = Prepare(on, sql, out string text, out IList<TSqlParserToken> tokens);
+            var batches = new List<(int start, int end, bool quotedIdentifier)>();
+            reason ??= Batches(tokens, text.Length, batches);
             if (reason != null)
             {
                 json.WriteString("unchecked", reason);
@@ -69,7 +74,7 @@ static class Program
             else
             {
                 json.WriteStartArray("errors");
-                foreach (var e in Errors(parser, text))
+                foreach (var e in Errors(on, off, sql, text, batches))
                 {
                     json.WriteStartObject();
                     json.WriteNumber("start", e.start);
@@ -88,36 +93,167 @@ static class Program
         return 0;
     }
 
-    // Errors parses the text and returns the first error ScriptDom reports
-    // in each batch. ScriptDom resumes after an error and its next errors
-    // in the same batch often repeat the first one a word later; the
-    // server does not run a batch with a syntax error either. An error
-    // spans the token it sits on, or nothing when no token starts there.
-    static List<(int start, int end, string message)> Errors(TSqlParser parser, string text)
+    // Errors parses each batch of the text with the QUOTED_IDENTIFIER
+    // value it starts with and returns the first error ScriptDom reports
+    // in it. ScriptDom resumes after an error and its next errors in the
+    // same batch often repeat the first one a word later; the server does
+    // not run a batch with a syntax error either. An error spans the token
+    // it sits on, or nothing when no token starts there. Where the token
+    // holds text Prepare rewrote, the message quotes the original.
+    static List<(int start, int end, string message)> Errors(TSqlParser on, TSqlParser off, string original, string text,
+        List<(int start, int end, bool quotedIdentifier)> batches)
     {
-        parser.Parse(new StringReader(text), out IList<ParseError> errors);
         var result = new List<(int, int, string)>();
-        if (errors.Count == 0) return result;
-        var tokens = parser.GetTokenStream(new StringReader(text), out IList<ParseError> _);
-        int lastBatch = -1;
-        foreach (var e in errors)
+        foreach (var b in batches)
         {
-            int batch = 0;
+            var parser = b.quotedIdentifier ? on : off;
+            string batch = text.Substring(b.start, b.end - b.start);
+            parser.Parse(new StringReader(batch), out IList<ParseError> errors);
+            if (errors.Count == 0) continue;
+            var e = errors[0];
             int end = e.Offset;
-            foreach (var t in tokens)
+            foreach (var t in parser.GetTokenStream(new StringReader(batch), out IList<ParseError> _))
             {
-                if (t.Offset < e.Offset && t.TokenType == TSqlTokenType.Go) batch++;
                 if (t.Offset == e.Offset && t.TokenType != TSqlTokenType.EndOfFile)
                 {
                     end = t.Offset + (t.Text?.Length ?? 0);
                     break;
                 }
             }
-            if (batch == lastBatch) continue;
-            lastBatch = batch;
-            result.Add((e.Offset, end, e.Message));
+            int start = b.start + e.Offset;
+            end += b.start;
+            string message = e.Message;
+            string seen = text.Substring(start, end - start), written = original.Substring(start, end - start);
+            if (seen != written) message = message.Replace("'" + seen + "'", "'" + written + "'");
+            result.Add((start, end, message));
         }
         return result;
+    }
+
+    // Batches cuts the text at its GO tokens and gives each batch the
+    // QUOTED_IDENTIFIER value it starts with. The server applies a
+    // SET QUOTED_IDENTIFIER when it parses the batch, wherever the
+    // statement sits and whether or not it runs or the batch has a syntax
+    // error, and keeps the value for the batches after it; ScriptDom
+    // follows the statement within a batch but starts each batch on. The
+    // last such statement of a batch therefore sets the value of the next.
+    // It returns the reason the whole text is left unchecked where the
+    // two read a batch differently:
+    //   - a SET ANSI_DEFAULTS that changes the value, which the server
+    //     follows and ScriptDom does not;
+    //   - a SET QUOTED_IDENTIFIER that changes the value in a batch that
+    //     names a procedure, function or trigger, since the server parses
+    //     a body with the value the batch starts with and ScriptDom
+    //     follows the statement there too.
+    static string? Batches(IList<TSqlParserToken> tokens, int length,
+        List<(int start, int end, bool quotedIdentifier)> batches)
+    {
+        bool value = true, current = true, module = false, changed = false;
+        int start = 0;
+        for (int i = 0; i < tokens.Count; i++)
+        {
+            var t = tokens[i];
+            if (t.TokenType == TSqlTokenType.EndOfFile) break;
+            switch (t.TokenType)
+            {
+                case TSqlTokenType.Go:
+                    if (module && changed) return "SET QUOTED_IDENTIFIER in a procedure, function or trigger batch";
+                    batches.Add((start, t.Offset, value));
+                    value = current;
+                    module = changed = false;
+                    start = t.Offset + t.Text.Length;
+                    break;
+                case TSqlTokenType.Proc:
+                case TSqlTokenType.Procedure:
+                case TSqlTokenType.Function:
+                case TSqlTokenType.Trigger:
+                    module = true;
+                    break;
+                case TSqlTokenType.Set:
+                    bool? set = SetOptions(tokens, i, out bool quotedIdentifier, out bool ansiDefaults);
+                    if (set == null || set.Value == current) break;
+                    if (ansiDefaults) return "SET ANSI_DEFAULTS that changes QUOTED_IDENTIFIER";
+                    if (quotedIdentifier)
+                    {
+                        changed = true;
+                        current = set.Value;
+                    }
+                    break;
+            }
+        }
+        if (module && changed) return "SET QUOTED_IDENTIFIER in a procedure, function or trigger batch";
+        batches.Add((start, length, value));
+        return null;
+    }
+
+    // SetOptions reads the SET statement whose SET token is at tokens[i]:
+    // SET, option names separated by commas, then ON or OFF. It returns
+    // the value, or null for any other SET, and reports whether the names
+    // include QUOTED_IDENTIFIER and ANSI_DEFAULTS.
+    static bool? SetOptions(IList<TSqlParserToken> tokens, int i, out bool quotedIdentifier, out bool ansiDefaults)
+    {
+        quotedIdentifier = ansiDefaults = false;
+        int j = Next(tokens, i);
+        while (j < tokens.Count && tokens[j].TokenType == TSqlTokenType.Identifier)
+        {
+            if (string.Equals(tokens[j].Text, "QUOTED_IDENTIFIER", StringComparison.OrdinalIgnoreCase)) quotedIdentifier = true;
+            if (string.Equals(tokens[j].Text, "ANSI_DEFAULTS", StringComparison.OrdinalIgnoreCase)) ansiDefaults = true;
+            j = Next(tokens, j);
+            if (j >= tokens.Count || tokens[j].TokenType != TSqlTokenType.Comma) break;
+            j = Next(tokens, j);
+        }
+        if (j < tokens.Count && tokens[j].TokenType == TSqlTokenType.On) return true;
+        if (j < tokens.Count && tokens[j].TokenType == TSqlTokenType.Off) return false;
+        return null;
+    }
+
+    // Next returns the index of the first token after tokens[i] that is
+    // not white space or a comment.
+    static int Next(IList<TSqlParserToken> tokens, int i)
+    {
+        for (i++; i < tokens.Count; i++)
+        {
+            var type = tokens[i].TokenType;
+            if (type != TSqlTokenType.WhiteSpace && type != TSqlTokenType.SingleLineComment && type != TSqlTokenType.MultilineComment) break;
+        }
+        return i;
+    }
+
+    // Money rewrites each money literal with no digit before its decimal
+    // point, such as $.99 or € .5, which the server accepts and ScriptDom
+    // does not: it swaps the point with the digit after it ($9.9, € 5.),
+    // which keeps every offset. Only spaces may sit between the symbol and
+    // the point, as on the server. A site counts when ScriptDom then reads
+    // a money token from the symbol over the swapped digit, so a symbol
+    // inside a string, a comment or a name is left as it is.
+    static string Money(TSqlParser parser, string sql)
+    {
+        var sites = new List<(int symbol, int point)>();
+        for (int i = 0; i < sql.Length; i++)
+        {
+            if (char.GetUnicodeCategory(sql[i]) != System.Globalization.UnicodeCategory.CurrencySymbol) continue;
+            int p = i + 1;
+            while (p < sql.Length && sql[p] == ' ') p++;
+            if (p + 1 < sql.Length && sql[p] == '.' && char.IsAsciiDigit(sql[p + 1])) sites.Add((i, p));
+        }
+        if (sites.Count == 0) return sql;
+        while (true)
+        {
+            char[] buffer = sql.ToCharArray();
+            foreach (var s in sites)
+            {
+                buffer[s.point] = buffer[s.point + 1];
+                buffer[s.point + 1] = '.';
+            }
+            string text = new string(buffer);
+            var money = new Dictionary<int, int>();
+            foreach (var t in parser.GetTokenStream(new StringReader(text), out IList<ParseError> _))
+            {
+                if (t.TokenType == TSqlTokenType.Money) money[t.Offset] = t.Offset + t.Text.Length;
+            }
+            if (sites.RemoveAll(s => !money.TryGetValue(s.symbol, out int end) || end <= s.point + 1) == 0) return text;
+            if (sites.Count == 0) return sql;
+        }
     }
 
     // sqlcmd commands that osql-compatible scripts may write without the
@@ -142,11 +278,16 @@ static class Program
     // A GO line with a count is a batch separator to sqlcmd and an error
     // to ScriptDom, so the count is overwritten with spaces and every
     // offset stays where it was.
-    static string? Prepare(TSqlParser parser, string sql, out string text)
+    // Money literals are rewritten first, since ScriptDom stops reading
+    // tokens at one it does not accept. tokens are the tokens of the
+    // rewritten text.
+    static string? Prepare(TSqlParser parser, string sql, out string text, out IList<TSqlParserToken> tokens)
     {
         text = sql;
+        tokens = new List<TSqlParserToken>();
         if (sql.Contains("$(")) return "sqlcmd variable reference";
-        var tokens = parser.GetTokenStream(new StringReader(sql), out IList<ParseError> _);
+        text = Money(parser, sql);
+        tokens = parser.GetTokenStream(new StringReader(text), out IList<ParseError> _);
         char[]? buffer = null;
         bool lineStart = true;          // only white space since the last newline
         bool lineStartOrComment = true; // only white space and comments since it
@@ -187,7 +328,7 @@ static class Program
                     if (u.TokenType == TSqlTokenType.Integer && !sawCount && !sawComment)
                     {
                         sawCount = true;
-                        buffer ??= sql.ToCharArray();
+                        buffer ??= text.ToCharArray();
                         for (int k = 0; k < u.Text.Length; k++) buffer[u.Offset + k] = ' ';
                         continue;
                     }
