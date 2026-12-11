@@ -69,7 +69,8 @@ languages:
   # Server with Microsoft's ScriptDom. It leaves a MySQL statement alone
   # where the TiDB parser is known to differ from the server (stored
   # programs among them), and a SQL Server file alone where sqlcmd would
-  # change its text before the server sees it.
+  # change its text before the server sees it. Oracle has no stanza:
+  # every PL/SQL parser tried reported errors on statements Oracle accepts.
   mssql:
     name: SQL Server
     tool: sqlsyntax

@@ -121,6 +121,10 @@ it starts in about 0.2 seconds.
 `tools/sqlsyntax/testdata` holds statements with each server's recorded
 verdict; the checker must agree with them.
 
+Oracle has no language here. A SQL language gets a check only when its
+parser reports no error on a statement the server accepts, and every
+PL/SQL parser tried reported errors on statements Oracle accepts.
+
 ## Key paths
 
 - `/usr/local/bin/cobe-lint` — the unified CLI (the only path core hardcodes)
