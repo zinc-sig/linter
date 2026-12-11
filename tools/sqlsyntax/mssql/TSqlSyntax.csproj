@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The T-SQL check behind the sqlsyntax mssql dialect. It is published
+       framework-dependent and runs as `dotnet TSqlSyntax.dll` on the .NET
+       runtime the Dockerfile installs at /opt/dotnet, at the version pinned
+       in languages/manifest.yaml. The output is IL only, so one build serves
+       every architecture. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <UseAppHost>false</UseAppHost>
+    <!-- The check reads no culture data, so the image needs no ICU. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- A run parses one request's files and exits; a background GC thread
+         would only add to the container's task count. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- The parser release, pinned exactly; bump it here. The assembly
+       records it for the version option, since the ScriptDom assembly
+       carries a version of its own (18.0.154.0 for package 180.154.0). -->
+  <PropertyGroup>
+    <ScriptDomVersion>180.154.0</ScriptDomVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="[$(ScriptDomVersion)]" />
+    <AssemblyMetadata Include="ScriptDomVersion" Value="$(ScriptDomVersion)" />
+  </ItemGroup>
+
+</Project>

@@ -17,6 +17,39 @@ COPY cmd/ cmd/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/cobe-lint ./cmd/cobe-lint \
     && go run ./cmd/toolversions > /out/tool-versions.sh
 
+# --- sqlsyntax stage: the SQL syntax checker (tools/sqlsyntax) ---------------
+# A module and a stage of its own: it links PostgreSQL's parser, which is C
+# and needs cgo, and its parsers need a newer Go release than the CLI. The
+# binary is linked statically, so the runtime stage adds no library for it.
+FROM golang:1.27 AS sqlsyntax
+
+WORKDIR /src
+COPY tools/sqlsyntax/go.mod tools/sqlsyntax/go.sum ./
+RUN go mod download
+COPY tools/sqlsyntax/ ./
+RUN CGO_ENABLED=1 go build -trimpath -tags netgo,osusergo \
+    -ldflags='-s -w -linkmode external -extldflags "-static"' -o /out/sqlsyntax .
+
+# --- mssql stage: the T-SQL check behind the sqlsyntax mssql dialect ---------
+# ScriptDom, Microsoft's T-SQL parser, is a .NET library, so the check is a
+# small .NET program (tools/sqlsyntax/mssql) that sqlsyntax runs. It is
+# published framework-dependent and holds IL only, so it is built once on
+# the build platform and runs on the .NET runtime the runtime stage
+# installs for the target architecture. Its project file pins ScriptDom.
+# The SDK runs on the build platform rather than under emulation, which is
+# what DL3029 warns about.
+# hadolint ignore=DL3029
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/sdk:10.0 AS mssql
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1
+
+WORKDIR /src
+COPY tools/sqlsyntax/mssql/TSqlSyntax.csproj ./
+RUN dotnet restore
+COPY tools/sqlsyntax/mssql/ ./
+RUN dotnet publish --no-restore -c Release -o /out/mssql
+
 # --- jre stage: minimal jlink'ed Java runtime holding the compiler ----------
 # eclipse-temurin:21-jdk: a pinned, multi-arch (amd64+arm64) JDK shipping
 # javac/jlink; only the worker jar and the jlink'ed runtime below are
@@ -85,7 +118,7 @@ RUN . /opt/tool-versions.sh \
 FROM debian:13-slim
 
 LABEL org.opencontainers.image.source="https://github.com/zinc-sig/linter" \
-      org.opencontainers.image.description="Multi-language linter image (ruff, javac, clang-tidy, go vet) for COBE sandbox lint runs"
+      org.opencontainers.image.description="Multi-language linter image (ruff, javac, clang-tidy, go vet, sqlsyntax) for COBE sandbox lint runs"
 
 # Fail piped RUNs (curl | tar) on the producer side too, not just the consumer.
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -121,6 +154,12 @@ COPY internal/javacworker/java/Warmup.java /opt/javac-warmup/Warmup.java
 # stable path languages/internal/ruff references.
 COPY --from=ruff /opt/uv-tools/ruff/bin/ruff /usr/local/bin/ruff
 
+# The SQL syntax checker behind the mssql, mysql and postgresql languages,
+# at the stable path languages/internal/sqlsyntax references, and the T-SQL
+# check it runs for mssql, at the path tools/sqlsyntax/mssql.go names.
+COPY --from=sqlsyntax /out/sqlsyntax /usr/local/bin/sqlsyntax
+COPY --from=mssql /out/mssql /opt/sqlsyntax/mssql
+
 ARG TARGETARCH
 # `go vet` rebuilds stdlib export data from source, so src/ and pkg/ must
 # stay; the toolchain's own test corpus, api metadata, and docs are dead
@@ -131,6 +170,25 @@ RUN . /opt/tool-versions.sh \
     && rm -rf /usr/local/go/test /usr/local/go/api /usr/local/go/doc
 
 ENV PATH="/usr/local/go/bin:${PATH}"
+
+# The .NET runtime the T-SQL check runs on, Microsoft's build for the
+# target architecture, at /opt/dotnet. It starts on the libraries the image
+# already has, and the check runs with invariant globalization, so no ICU
+# package is needed. The debugger, crash-dump, tracing and alternative
+# garbage collector libraries are not used by the check.
+# hadolint ignore=SC1091
+RUN . /opt/tool-versions.sh \
+    && case "${TARGETARCH}" in \
+         amd64) arch=x64 ;; \
+         arm64) arch=arm64 ;; \
+         *) echo "no .NET runtime for ${TARGETARCH}" >&2; exit 1 ;; \
+       esac \
+    && mkdir -p /opt/dotnet \
+    && curl -fsSL "https://builds.dotnet.microsoft.com/dotnet/Runtime/${DOTNET_VERSION}/dotnet-runtime-${DOTNET_VERSION}-linux-${arch}.tar.gz" \
+       | tar -xz -C /opt/dotnet \
+    && fx="/opt/dotnet/shared/Microsoft.NETCore.App/${DOTNET_VERSION}" \
+    && rm -f "$fx/createdump" "$fx/libmscordbi.so" "$fx/libmscordaccore.so" \
+       "$fx/libclrgc.so" "$fx/libclrgcexp.so" "$fx/libcoreclrtraceptprovider.so"
 
 # Unified linter CLI (docs/CONTRACT.md): `cobe-lint serve` is the
 # container's HTTP lint server and `cobe-lint dial-stdio` bridges an exec

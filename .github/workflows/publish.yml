@@ -46,9 +46,33 @@ jobs:
       - name: Run contract conformance tests
         run: go test -tags conformance ./...
 
+  # The SQL syntax checker is a Go module of its own, with its own Go
+  # release, so the root module's test job does not reach it.
+  test-sqlsyntax:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/sqlsyntax
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/sqlsyntax/go.mod
+          cache-dependency-path: tools/sqlsyntax/go.sum
+      # The SQL Server check is a .NET program (mssql/) that the tests run
+      # through SQLSYNTAX_MSSQL_DLL; without it they fail under CI.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet publish mssql/TSqlSyntax.csproj -c Release -o "$RUNNER_TEMP/mssql"
+      - run: go vet ./...
+      - run: go test ./...
+        env:
+          SQLSYNTAX_MSSQL_DLL: ${{ runner.temp }}/mssql/TSqlSyntax.dll
+
   build:
     runs-on: ubuntu-latest
-    needs: [lint, test]
+    needs: [lint, test, test-sqlsyntax]
     permissions:
       contents: write
       packages: write

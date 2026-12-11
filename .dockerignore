@@ -6,3 +6,5 @@ docs
 tests
 **/testdata
 **/*_test.go
+tools/sqlsyntax/mssql/bin
+tools/sqlsyntax/mssql/obj
